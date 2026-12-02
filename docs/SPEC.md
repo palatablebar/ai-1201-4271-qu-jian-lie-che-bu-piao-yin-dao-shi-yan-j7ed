@@ -2,11 +2,20 @@
 
 补票入口版本 → 粘性分桶 → 同组实验互斥 → 真实回执错误率熔断。同一查询固定读一个 SQLite 版本。配置表不变时，发布复用之前的模块版本；倒排只复制原有效切片并替换受影响的键。
 
+## 分流与互斥转人工
+
+- `rail_experiment` 按 `(actor, trip_code, experiment, salt)` 稳定哈希分桶：桶位 `< traffic` 进变体臂（`kind=variant`），否则自然进对照臂（`kind=control`，计 `traffic_holdout`）。`arm` 决定候选入口族（样本中变体为 `pilot`、对照为 `desk` 人工台）。
+- `ticket_namespace` 对每条生效互斥位判定冲突：会话 `occupied_namespaces` 命中 `namespace` 或别名 `flag`，或操作者命中 `reserved` 显式主体；`reserved` 含 `'*'` 表示**全域保留**，规则所在 lane（`global` 或请求 `scope`）内所有操作者均命中。
+- 命中互斥后不取消曝光、也不把会话伪装成自然对照：分流 `arm` 切到实验配置的对照臂（即人工补票台），同一交付路径仍产出 `arm=desk`、`fare_navigation.handoff=crew` 的合规入口；实验快照标记 `kind=mutex_manual`、`reason=parallel_experiment`、`conflict_domains=[冲突域]`，应答 `context.conflict_domains` 与 `context.blocked_namespaces` 同步标出冲突域；全域保留另置 `context.global_reservation=true` 与 `global_conflict_domains`。
+- 曝光台账 `lookups` 以 `allocation_kind` 区分最终分流类别（`variant` / `control` / `mutex_manual` / `circuit_open`），并以 `conflict_domains`（JSON 数组）留存冲突域；旧库启动时幂等 `ALTER TABLE` 补列。因此同为 `arm=desk` 的“互斥转人工”与“自然分到对照组”可被区分。
+- 回执（`/api/outcomes`）按不可变的 `lookups.id` 关联，只校验操作者、实验归属与曝光当日窗口；互斥规则随后被发布删除或过期（互斥解除）不影响此前 `mutex_manual` 曝光的有效回执入账，重复回执按原内容重放。
+- 熔断统计 `journal.measured`（近 86400 秒、按 `experiment/arm/outcome_epoch` 聚合）排除 `allocation_kind='mutex_manual'` 的回执：互斥转人工的失败回执不计入实验失败率与熔断判定；变体臂真实回执触发熔断的既有规则不变，熔断后的新曝光类别为 `circuit_open`。
+
 ## 业务请求
 
 - `POST /api/route-ticket` 接受 `query`、`scope`、`limit`、`facts` 及可选 `thread`。`query` 最长 480 个字符，结果量上限 20。样本业务字段为 `trip_code`, `journey_type`, `occupied_namespaces`, `maximum_service_load`, `min_valid_segments`, `expected_trial_band`。
 - `POST /api/releases` 接受 `command`、`expected`、`reason`、按模块传递的 `operations`、`withdrawals` 或独立 `restore`。每项变更全量替换同键记录，`{"ref":"物料标识","delete":true}` 删除原记录。相同命令重试返回原回执；以同一标识提交不同内容返回 409。
-- `GET /api/status` 返回已提交的版本号、当前模块摘要和最近 15 次发布。每条查询也记录版本、请求者和结果数量。有效期及窗口为 `[starts, ends)`，时间字段按 UTC 秒处理，样本用独立重放时钟。
+- `GET /api/status` 返回已提交的版本号、当前模块摘要和最近 15 次发布。每条查询也记录版本、请求者、结果数量、实验/臂/ epoch 以及 `allocation_kind` 与 `conflict_domains`（见“分流与互斥转人工”）。有效期及窗口为 `[starts, ends)`，时间字段按 UTC 秒处理，样本用独立重放时钟。
 - 结果信用度与候选筛选属于业务规则。主要文本通道以标题、别名和原文的命中权重结合当前可见集合的逆文档频率打分；另一条按业务字段独立召回。秩融合对每路第 r 位累加 `权重 / (常数 + r)`，同分按记录号。窗口、权限、禁用和版本条件仍能淘汰命中项。
 
 ## 发布表字段
@@ -16,8 +25,8 @@
 | `ticket_intents` | 组合词条按业务域和有效期解析，再沿别名展开。 | `form`, `expansions`, `scope`, `priority` |
 | `entry_routes` | 维护倒排索引，并把业务域的独立召回与词语召回做秩融合。 | `label`, `group`, `field`, `keywords`, `location_code`, `quality`, `journey_types`, `arm`, `train_load`, `channel_steps`, `platform_reach`, `valid_segments`, `fare_delta`, `seat_slack`, `booking_age`, `release_percent`, `trial_band`, `eligible_trips`, `exposure_rate`, `lock_conflicts`, `namespace_weight`, `closed_checkout`, `quiet_duration`, `ping_ms`, `guaranteed_desks`, `recent_failures`, `wait_quantile` |
 | `journey_eligibility` | 卧铺或改签渠道无权参与指定补票入口 | `offers`, `requires`, `unknown` |
-| `rail_experiment` | 按行程与操作者稳定分配补票实验组 | `experiment`, `salt`, `epoch`, `traffic`, `variant`, `control` |
-| `ticket_namespace` | 同一补票会话只能占一个互斥实验位 | `namespace`, `reserved`, `flag` |
+| `rail_experiment` | 按行程与操作者稳定分配补票实验组，产出 `variant/control` 分类 | `experiment`, `salt`, `epoch`, `traffic`, `variant`, `control` |
+| `ticket_namespace` | 同一补票会话只能占一个互斥实验位；`reserved` 含 `'*'` 时全域保留、域内操作者全部转人工 | `namespace`, `reserved`, `flag` |
 | `entry_reliability` | 按真实补票回执滚动切回人工补票 | `minimum`, `error_cap`, `max_elapsed` |
 | `ticket_entry` | 按交付门槛生成业务动作，附参考数据和诊断。 | `group_cap`, `min_score` |
 

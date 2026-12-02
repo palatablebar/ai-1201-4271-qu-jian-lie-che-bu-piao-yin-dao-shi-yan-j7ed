@@ -1,4 +1,5 @@
 from ..schema import number
+from ..rail_experiment.decisions import KIND_CIRCUIT_OPEN, KIND_CONTROL, KIND_VARIANT
 from .contracts import applicable
 
 
@@ -15,6 +16,7 @@ def evaluate_health(frame, policies):
         measured = window['measured']
         if measured >= cap['minimum'] and degraded(window, cap):
             experiment['arm'] = experiment['control']
+            experiment['kind'] = KIND_CIRCUIT_OPEN
             experiment['reason'] = 'rail_entry_circuit_open'
             frame.fare_exclusions['rail_entry_circuit_open'] += 1
         experiment['observed'] = measured
@@ -25,7 +27,11 @@ def evaluate_health(frame, policies):
         else:
             frame.eligible_entries[ref] = entry.vote('rail_status', 1., experiment_arm=arm)
     if frame.eligible_entries:
-        frame.fare_trace['allocation'] = (experiment['name'], arm, experiment['epoch'])
+        kind = experiment.get('kind')
+        if kind is None:
+            kind = KIND_VARIANT if arm == experiment['variant'] else KIND_CONTROL
+        frame.fare_trace['allocation_kind'] = kind
+        frame.fare_trace['allocation'] = (experiment['name'], arm, experiment['epoch'], kind)
 
 
 def degraded(window, cap):

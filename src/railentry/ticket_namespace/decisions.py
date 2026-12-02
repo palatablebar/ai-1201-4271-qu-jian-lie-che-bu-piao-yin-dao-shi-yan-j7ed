@@ -2,6 +2,14 @@ from ..schema import key, strings
 from ..schema import number
 from .contracts import applicable
 
+# 互斥命中后仍沿对照组（人工台）arm 交付合规入口，但曝光分类独立记账，
+# 不把互斥流量混进自然对照组样本。
+MUTEX_MANUAL_KIND = 'mutex_manual'
+MUTEX_REASON = 'parallel_experiment'
+# reserved 中的通配主体表示“全域保留”：规则所在 lane（global 或请求 scope）
+# 内的所有操作者都命中该互斥位。
+DOMAIN_WILDCARD = '*'
+
 
 def evaluate_mutex(frame, policies):
     assignment = frame.fare_trace.get('experiment')
@@ -10,17 +18,33 @@ def evaluate_mutex(frame, policies):
     rules = applicable(frame, policies)
     taken = set(strings(frame.demand.journey_facts.get('occupied_namespaces', []), 'occupied_namespaces', key))
     conflicts = []
+    global_domains = []
     for lock in rules:
         ns = lock.values['namespace']
         external = lock.values['flag']
-        reserved = lock.values['reserved']
-        if ns in taken or external in taken or frame.demand.actor in reserved:
+        reserved = tuple(lock.values['reserved'])
+        domain_wide = DOMAIN_WILDCARD in reserved
+        occupied = ns in taken or external in taken
+        reserved_for_actor = domain_wide or frame.demand.actor in reserved
+        if occupied or reserved_for_actor:
             conflicts.append(ns)
-    if conflicts:
-        assignment['arm'] = assignment['control']
-        assignment['reason'] = 'parallel_experiment'
-        frame.fare_trace['blocked_namespaces'] = sorted(set(conflicts))
-        frame.fare_exclusions['parallel_experiment'] += 1
+            if domain_wide:
+                global_domains.append(ns)
+    if not conflicts:
+        return
+    domains = sorted(set(conflicts))
+    # arm 切到实验配置的对照臂（业务上即人工补票台），保证合规入口仍可交付；
+    # kind 保留“互斥转人工”的来源，曝光台账据此与自然对照组区分。
+    assignment['arm'] = assignment['control']
+    assignment['kind'] = MUTEX_MANUAL_KIND
+    assignment['reason'] = MUTEX_REASON
+    assignment['conflict_domains'] = domains
+    frame.fare_trace['blocked_namespaces'] = domains
+    frame.fare_trace['conflict_domains'] = domains
+    if global_domains:
+        frame.fare_trace['global_reservation'] = True
+        frame.fare_trace['global_conflict_domains'] = sorted(set(global_domains))
+    frame.fare_exclusions[MUTEX_REASON] += 1
 
 
 

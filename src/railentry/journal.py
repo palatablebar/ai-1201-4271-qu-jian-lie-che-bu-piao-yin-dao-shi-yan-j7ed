@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS commands (command_id TEXT PRIMARY KEY, digest TEXT NO
 CREATE TABLE IF NOT EXISTS lookups (
     id INTEGER PRIMARY KEY, actor TEXT NOT NULL, revision INTEGER NOT NULL, thread TEXT,
     clue TEXT, scope TEXT NOT NULL, search_at INTEGER NOT NULL, count INTEGER NOT NULL,
-    experiment TEXT, arm TEXT, outcome_epoch TEXT);
+    experiment TEXT, arm TEXT, outcome_epoch TEXT,
+    allocation_kind TEXT, conflict_domains TEXT);
 CREATE INDEX IF NOT EXISTS conversation_latest ON lookups(actor, thread, id DESC);
 CREATE TABLE IF NOT EXISTS feedback (
     exposure INTEGER NOT NULL REFERENCES lookups(id), event TEXT NOT NULL,
@@ -47,6 +48,17 @@ class ExposureLedger:
         with closing(self.connect()) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(DDL)
+            self.migrate(db)
+
+    @staticmethod
+    def migrate(db):
+        # 早期台账的 lookups 没有互斥分类列；CREATE TABLE IF NOT EXISTS 不会补列，
+        # 这里按列名幂等升级，保证旧库中的回执仍可关联、新库直接带列。
+        columns = {row['name'] for row in db.execute('PRAGMA table_info(lookups)')}
+        if 'allocation_kind' not in columns:
+            db.execute('ALTER TABLE lookups ADD COLUMN allocation_kind TEXT')
+        if 'conflict_domains' not in columns:
+            db.execute('ALTER TABLE lookups ADD COLUMN conflict_domains TEXT')
 
     def connect(self):
         db = sqlite3.connect(self.filename, timeout=6, isolation_level=None)
@@ -145,19 +157,29 @@ class ExposureLedger:
 
     @staticmethod
     def measured(db, at):
+        # 互斥转人工的回执属于独立分流类别：它仍可按 exposure 入账，
+        # 但不进入实验失败率/熔断统计，避免互斥流量污染变体臂健康度。
         measurements = db.execute('''SELECT l.experiment,l.arm,l.outcome_epoch,count(*) AS measured,
                  sum(1-f.success) AS faults, sum(f.elapsed) AS elapsed FROM feedback f
-                 JOIN lookups l ON l.id=f.exposure WHERE f.recorded<=? AND f.recorded>?-86400
+                 JOIN lookups l ON l.id=f.exposure
+                 WHERE f.recorded<=? AND f.recorded>?-86400
+                   AND COALESCE(l.allocation_kind,'') <> 'mutex_manual'
                  GROUP BY l.experiment,l.arm,l.outcome_epoch''', (at, at))
         return {(r['experiment'], r['arm'], r['outcome_epoch']): dict(r) for r in measurements}
 
     @staticmethod
-    def record_lookup(db, demand, revision, clue, results, allocation):
-        experiment, arm, epoch = allocation or (None, None, None)
+    def record_lookup(db, demand, revision, clue, results, allocation, conflict_domains=None):
+        if allocation:
+            experiment, arm, epoch = allocation[0], allocation[1], allocation[2]
+            kind = allocation[3] if len(allocation) > 3 else None
+        else:
+            experiment = arm = epoch = kind = None
+        domains = encode(sorted(set(conflict_domains))) if conflict_domains else None
         cursor = db.execute('''INSERT INTO lookups(actor, revision, thread, clue, scope, search_at, count,
-                                                   experiment, arm, outcome_epoch) VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                                                   experiment, arm, outcome_epoch, allocation_kind, conflict_domains)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
                             (demand.actor, revision, demand.thread, clue if demand.thread else None, demand.scope,
-                             demand.at, results, experiment, arm, epoch))
+                             demand.at, results, experiment, arm, epoch, kind, domains))
         return cursor.lastrowid
 
     @staticmethod

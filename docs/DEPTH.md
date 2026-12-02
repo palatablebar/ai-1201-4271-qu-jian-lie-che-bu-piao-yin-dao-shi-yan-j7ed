@@ -23,3 +23,15 @@
 | TRAP-53 | 同条业务记录重放时其他写请求不会改写结果；重排在预期版本中确定。 | `src/railentry/desk.py` | `tests/test_release_lifecycle.py::TestReleaseLifecycle::test_request_does_not_inherit_previous_candidates` |
 | TRAP-26 | 两个调用方不能用同一旧版本各自推进发布。 | `src/railentry/desk.py` | `tests/test_release_lifecycle.py::TestReleaseLifecycle::test_stale_revision_does_not_publish` |
 | TRAP-14 | 同一批内重复业务键被一并隔离。 | `src/railentry/ticket_intents/service.py` | `tests/test_ticket_intents.py::TestBusinessRules::test_reject_duplicate_references` |
+
+## 互斥转人工分流回归
+
+| 业务规则 | 处理位置 | 回归测试 |
+|---|---|---|
+| 命中互斥仍交付 `desk` 人工合规入口，并标出冲突域；曝光分类为 `mutex_manual` | `src/railentry/ticket_namespace/decisions.py` `evaluate_mutex`、`src/railentry/ticket_entry/publication.py` | `tests/test_mutex_handoff.py::TestMutexHandoffRouting::test_mutex_session_gets_compliant_desk_entry_and_marks_domain`、`tests/test_ticket_namespace.py::TestBusinessRules::test_namespace_forces_control` |
+| 曝光记录区分互斥转人工（`mutex_manual`）与自然对照组（`control`） | `src/railentry/rail_experiment/decisions.py`、`src/railentry/entry_reliability/decisions.py`、`src/railentry/journal.py` `record_lookup` | `tests/test_mutex_handoff.py::TestMutexHandoffRouting::test_exposure_record_distinguishes_mutex_from_natural_control`、`tests/test_rail_experiment.py::TestBusinessRules::test_open_bucket_is_classified_variant` |
+| `reserved=['*']` 全域保留时，规则域内所有操作者转人工并标出冲突域；lane 边界生效 | `src/railentry/ticket_namespace/decisions.py` `evaluate_mutex` | `tests/test_ticket_namespace.py::TestBusinessRules::test_wildcard_reservation_routes_every_actor_and_marks_domain`、`tests/test_mutex_handoff.py::TestMutexHandoffRouting::test_wildcard_reservation_hands_every_actor_to_manual`、`test_lane_scoped_wildcard_only_affects_its_domain` |
+| 互斥解除（删除互斥策略）后，此前互斥曝光的有效回执仍可入账，重复回执重放 | `src/railentry/journal.py` `record_feedback`（按曝光不可变关联，不复查当前策略） | `tests/test_mutex_handoff.py::TestMutexReceiptLedger::test_valid_receipt_books_after_mutex_is_lifted` |
+| 熔断失败率统计不计 `mutex_manual` 回执；真实变体回执仍触发熔断 | `src/railentry/journal.py` `measured`、`src/railentry/entry_reliability/decisions.py` | `tests/test_mutex_handoff.py::TestMutexReceiptLedger::test_mutex_receipts_excluded_from_circuit_breaker` |
+| HTTP 分流/回执接口与并发分流沿用同一业务路径 | `src/railentry/gateway.py`、`src/railentry/desk.py` | `tests/test_mutex_handoff.py::TestMutexHandoffHttp::test_http_route_returns_compliant_entry_and_records_outcome`、`TestMutexReceiptLedger::test_concurrent_mutex_lookups_all_record_distinct_exposures` |
+| 旧台账幂等补列 `allocation_kind`/`conflict_domains` | `src/railentry/journal.py` `ExposureLedger.migrate` | 手工迁移冒烟（旧 schema 建库后 `FareDesk` 打开即升级） |

@@ -126,8 +126,10 @@ class FareDesk:
                 if module is INVENTORY:
                     frame.indexed = self.journal.find_refs(db, module.STAGE, profile, frame.ticket_terms)
                 module.evaluate(frame, rows)
+            allocation = frame.fare_trace.pop('allocation', None)
+            conflict_domains = frame.fare_trace.get('conflict_domains')
             exposure = self.journal.record_lookup(db, demand, revision, frame.fare_trace.get('remember'),
-                                                  len(frame.assigned_routes), frame.fare_trace.pop('allocation', None))
+                                                  len(frame.assigned_routes), allocation, conflict_domains)
         for private_field in ('remember',):
             frame.fare_trace.pop(private_field, None)
         return {'revision': revision, 'request': exposure, 'profiles': frame.campaign_profiles, 'result': frame.assigned_routes,

@@ -60,7 +60,15 @@ class TestBusinessRules(TestCase):
         trial = ready({'arm':'desk'})
         service.evaluate(trial, [dict(ROWS[0], traffic=0)])
         self.assertEqual(trial.fare_trace['experiment']['arm'], 'desk')
+        self.assertEqual(trial.fare_trace['experiment']['kind'], 'control')
         self.assertEqual(trial.fare_exclusions['traffic_holdout'], 1)
+
+    def test_open_bucket_is_classified_variant(self):
+        trial = ready({'arm':'pilot'})
+        service.evaluate(trial, ROWS)
+        self.assertEqual(trial.fare_trace['experiment']['arm'], 'pilot')
+        self.assertEqual(trial.fare_trace['experiment']['kind'], 'variant')
+        self.assertNotIn('traffic_holdout', trial.fare_exclusions)
 
     def test_bucket_never_exceeds_defined_boundary(self):
         seen = {engine.panel_partition(('fixed', f'{i}')) for i in range(35)}

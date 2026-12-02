@@ -48,7 +48,10 @@ RESULT_KEYS = ('arm', 'experiment_arm', 'eligibility', 'recall', 'criteria', 'so
 
 def result_record(entry, frame):
     record = entry.deliver(RESULT_KEYS)
-    record['ticket_destination'] = {'route': entry.ref, 'intent': frame.demand.journey_facts.get('trip_code'), 'arm': entry.journey_facts.get('experiment_arm', entry.journey_facts.get('arm'))}
+    assignment = frame.fare_trace.get('experiment', {})
+    record['ticket_destination'] = {'route': entry.ref, 'intent': frame.demand.journey_facts.get('trip_code'),
+                                   'arm': entry.journey_facts.get('experiment_arm', entry.journey_facts.get('arm')),
+                                   'allocation_kind': frame.fare_trace.get('allocation_kind') or assignment.get('kind')}
     return record
 
 
@@ -75,8 +78,14 @@ def validate_proof(packet, frame):
     if assignment and stop['arm'] != assignment['arm']:
         return False
     if stop['arm']:
-        packet['fare_navigation'] = {'handoff': 'crew' if stop['arm'] == 'desk' else 'self-service',
-                                     'route': stop['route'], 'operator': frame.demand.actor}
+        navigation = {'handoff': 'crew' if stop['arm'] == 'desk' else 'self-service',
+                      'route': stop['route'], 'operator': frame.demand.actor}
+        if assignment.get('kind') == 'mutex_manual':
+            # 互斥转人工的合规入口随回执标出冲突域，便于值守与审计核对。
+            navigation['handoff_reason'] = 'mutex_conflict'
+            navigation['conflict_domains'] = (assignment.get('conflict_domains')
+                                               or frame.fare_trace.get('conflict_domains') or [])
+        packet['fare_navigation'] = navigation
     return True
 
 

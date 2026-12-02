@@ -4,6 +4,13 @@ from ..schema import encode, key
 from ..schema import number
 from .contracts import applicable
 
+# 分流结果的曝光分类：arm 决定候选入口族，kind 记录该 arm 的产生原因，
+# 供曝光台账区分“互斥转人工”与“自然分到对照组”。
+KIND_VARIANT = 'variant'
+KIND_CONTROL = 'control'
+KIND_MUTEX_MANUAL = 'mutex_manual'
+KIND_CIRCUIT_OPEN = 'circuit_open'
+
 
 def panel_partition(parts):
     # Canonical JSON framing keeps subject segments distinct across delimiter-like identifiers.
@@ -24,11 +31,16 @@ def evaluate_allocation(frame, policies):
     demand = frame.demand
     external_id = key(demand.journey_facts.get('trip_code', demand.thread or demand.actor), 'trip_code')
     part = panel_partition(subject(demand, external_id, values))
-    assigned = values['variant'] if part < values['traffic'] else values['control']
-    if assigned == values['control']:
+    if part < values['traffic']:
+        assigned = values['variant']
+        kind = KIND_VARIANT
+    else:
+        assigned = values['control']
+        kind = KIND_CONTROL
         frame.fare_exclusions['traffic_holdout'] += 1
-    frame.fare_trace['experiment'] = {'name': values['experiment'], 'arm': assigned, 'epoch': values['epoch'],
-                                   'bucket': part, 'control': values['control'], 'variant': values['variant']}
+    frame.fare_trace['experiment'] = {'name': values['experiment'], 'arm': assigned, 'kind': kind,
+                                   'epoch': values['epoch'], 'bucket': part,
+                                   'control': values['control'], 'variant': values['variant']}
 
 
 def subject(demand, external_id, values):
